@@ -273,7 +273,18 @@ input:focus,textarea:focus{border-color:#35a873}
 .call-action.muted{background:#b57a24}
 .call-incoming-actions{display:flex;gap:22px;margin-top:20px}
 .call-incoming-actions .call-action{width:64px;height:64px}
+.call-panel{position:relative;width:100%;height:100%;min-height:100%;max-width:none;z-index:1}
+.call-video-remote{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#050607;display:none}
+.call-video-local{position:absolute;right:18px;bottom:110px;width:min(26vw,190px);aspect-ratio:4/3;object-fit:cover;background:#202326;border:2px solid #777;border-radius:14px;z-index:3;display:none}
+.call-panel.video-active #callAvatar,.call-panel.video-active #callPerson,.call-panel.video-active #callNick{display:none}
+.call-panel.video-active{justify-content:flex-end;padding-bottom:28px}
+.call-panel.video-active .call-caption{position:absolute;top:10px;left:0;right:0;z-index:2}
+.call-panel.video-active .call-state{z-index:2;text-shadow:0 1px 5px #000}
+.call-panel.video-active .call-actions{z-index:4;background:#111a;padding:10px 18px;border-radius:40px}
+#cameraCallButton{background:#315c8d}
+#cameraCallButton.camera-on{background:#239b61}
 @media(max-width:700px){
+.call-video-local{right:12px;bottom:115px;width:112px}
 #app{height:100dvh}
 .sidebar{width:100%;border:0}
 .main{display:none}
@@ -414,7 +425,9 @@ input:focus,textarea:focus{border-color:#35a873}
 </div>
 
 <div id="callWindow" aria-live="polite">
- <div class="call-panel">
+ <div class="call-panel" id="callPanel">
+  <video id="remoteCallVideo" class="call-video-remote" autoplay playsinline></video>
+  <video id="localCallVideo" class="call-video-local" autoplay muted playsinline></video>
   <div class="call-caption" id="callCaption">DimaNet · Звонок</div>
   <div class="call-avatar" id="callAvatar">?</div>
   <div class="call-person" id="callPerson">Собеседник</div>
@@ -422,6 +435,7 @@ input:focus,textarea:focus{border-color:#35a873}
   <div class="call-state" id="callWindowStatus">Подключаемся…</div>
   <div class="call-actions" id="activeCallActions">
    <button class="call-action" id="muteCallButton" onclick="toggleCallMute()" title="Выключить микрофон">🎙️<span>Микрофон</span></button>
+   <button class="call-action" id="cameraCallButton" onclick="toggleCallCamera()" title="Включить камеру">📷<span>Камера</span></button>
    <button class="call-action hangup" onclick="endVoiceCall()" title="Завершить звонок">☎<span>Сбросить</span></button>
   </div>
   <div class="call-incoming-actions hidden" id="incomingCallActions">
@@ -1023,6 +1037,8 @@ let voiceCallId=null;
 let voicePc=null;
 let voiceStream=null;
 let voiceAudio=null;
+let voiceVideoSender=null;
+let cameraStream=null;
 let voiceRole=null;
 let voicePollBusy=false;
 
@@ -1054,14 +1070,37 @@ async function makeVoiceConnection(callId){
  });
  const iceConfig=await api('/api/calls/ice');
  voicePc=new RTCPeerConnection({iceServers:iceConfig.iceServers||[{urls:'stun:stun.l.google.com:19302'}]});
+ const videoTransceiver=voicePc.addTransceiver('video',{direction:'sendrecv'});
+ voiceVideoSender=videoTransceiver.sender;
  voiceAudio=document.createElement('audio');
  voiceAudio.autoplay=true;
  voiceAudio.playsInline=true;
  voiceAudio.style.display='none';
  document.body.append(voiceAudio);
  voicePc.ontrack=e=>{
-  voiceAudio.srcObject=e.streams[0]||new MediaStream([e.track]);
-  voiceAudio.play().catch(()=>{});
+  if(e.track.kind==='audio'){
+   voiceAudio.srcObject=e.streams[0]||new MediaStream([e.track]);
+   voiceAudio.play().catch(()=>{});
+   return;
+  }
+  if(e.track.kind==='video'){
+   const remote=$('remoteCallVideo');
+   remote.srcObject=e.streams[0]||new MediaStream([e.track]);
+   remote.style.display='block';
+   $('callPanel').classList.add('video-active');
+   remote.play().catch(()=>{});
+   const showFallback=()=>{
+    remote.style.display='none';
+    $('callPanel').classList.remove('video-active');
+   };
+   const showVideo=()=>{
+    remote.style.display='block';
+    $('callPanel').classList.add('video-active');
+   };
+   e.track.onmute=showFallback;
+   e.track.onunmute=showVideo;
+   e.track.onended=showFallback;
+  }
  };
  voicePc.onconnectionstatechange=()=>{
   if(!voicePc)return;
@@ -1103,6 +1142,36 @@ function hideCallWindow(){
  $('callWindow').classList.remove('visible');
  $('incomingCallActions').classList.add('hidden');
  $('activeCallActions').classList.remove('hidden');
+}
+
+async function toggleCallCamera(){
+ if(!voicePc||!voiceVideoSender){alert('Сначала подключитесь к звонку.');return;}
+ const button=$('cameraCallButton');
+ try{
+  if(cameraStream){
+   await voiceVideoSender.replaceTrack(null);
+   for(const track of cameraStream.getTracks())track.stop();
+   cameraStream=null;
+   $('localCallVideo').srcObject=null;
+   $('localCallVideo').style.display='none';
+   button.classList.remove('camera-on');
+   button.innerHTML='📷<span>Камера</span>';
+   button.title='Включить камеру';
+   return;
+  }
+  cameraStream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:24,max:30}},audio:false});
+  const track=cameraStream.getVideoTracks()[0];
+  await voiceVideoSender.replaceTrack(track);
+  $('localCallVideo').srcObject=cameraStream;
+  $('localCallVideo').style.display='block';
+  $('localCallVideo').play().catch(()=>{});
+  button.classList.add('camera-on');
+  button.innerHTML='📹<span>Камера вкл.</span>';
+  button.title='Выключить камеру';
+ }catch(e){
+  if(cameraStream){for(const track of cameraStream.getTracks())track.stop();cameraStream=null;}
+  alert('Не удалось включить камеру: '+e.message);
+ }
 }
 
 function toggleCallMute(){
@@ -1188,6 +1257,16 @@ async function cleanupVoice(notifyServer){
  if(voicePc){try{voicePc.close();}catch(e){} voicePc=null;}
  if(voiceStream){for(const track of voiceStream.getTracks())track.stop();voiceStream=null;}
  if(voiceAudio){voiceAudio.srcObject=null;voiceAudio.remove();voiceAudio=null;}
+ if(cameraStream){for(const track of cameraStream.getTracks())track.stop();cameraStream=null;}
+ voiceVideoSender=null;
+ $('localCallVideo').srcObject=null;
+ $('localCallVideo').style.display='none';
+ $('remoteCallVideo').srcObject=null;
+ $('remoteCallVideo').style.display='none';
+ $('callPanel').classList.remove('video-active');
+ $('cameraCallButton').classList.remove('camera-on');
+ $('cameraCallButton').innerHTML='📷<span>Камера</span>';
+ $('cameraCallButton').title='Включить камеру';
  $('callButton').textContent='☎ Позвонить';
  $('callButton').disabled=!active;
  $('callStatus').textContent='';
@@ -1765,33 +1844,41 @@ async def _create_voice_peer(call_id, user_id, offer_sdp, offer_type):
 
     config = RTCConfiguration(iceServers=ice_servers)
     pc = RTCPeerConnection(configuration=config)
-    transceiver = pc.addTransceiver("audio", direction="sendrecv")
+    audio_transceiver = pc.addTransceiver("audio", direction="sendrecv")
+    video_transceiver = pc.addTransceiver("video", direction="sendrecv")
 
     @pc.on("track")
     def on_track(track):
-        if track.kind != "audio":
+        if track.kind not in ("audio", "video"):
             return
-        async def route_audio():
+
+        async def route_media():
             current = _get_voice_call(call_id)
             if not current:
                 return
             with call_lock:
-                current["tracks"][user_id] = track
+                current["tracks"][(user_id, track.kind)] = track
                 other_id = current["receiver"] if user_id == current["caller"] else current["caller"]
-                other_pc = current["pcs"].get(other_id)
-                other_sender = current["senders"].get(other_id)
-            if other_pc and other_sender:
+                other_sender = current["senders"].get(other_id, {}).get(track.kind)
+            if other_sender:
                 other_sender.replaceTrack(voice_relay.subscribe(track))
-        asyncio.create_task(route_audio())
+
+        asyncio.create_task(route_media())
 
     with call_lock:
         call["pcs"][user_id] = pc
-        call["senders"][user_id] = transceiver.sender
+        call["senders"][user_id] = {
+            "audio": audio_transceiver.sender,
+            "video": video_transceiver.sender
+        }
         other_id = call["receiver"] if user_id == call["caller"] else call["caller"]
-        other_track = call["tracks"].get(other_id)
+        other_audio = call["tracks"].get((other_id, "audio"))
+        other_video = call["tracks"].get((other_id, "video"))
 
-    if other_track:
-        transceiver.sender.replaceTrack(voice_relay.subscribe(other_track))
+    if other_audio:
+        audio_transceiver.sender.replaceTrack(voice_relay.subscribe(other_audio))
+    if other_video:
+        video_transceiver.sender.replaceTrack(voice_relay.subscribe(other_video))
 
     await pc.setRemoteDescription(RTCSessionDescription(sdp=offer_sdp, type=offer_type))
     answer = await pc.createAnswer()
@@ -2280,7 +2367,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self.send_json({"success": False, "error": str(e)}, 400)
             except Exception as e:
-                self.send_json({"success": False, "error": "Не удалось установить аудиосоединение: " + str(e)}, 500)
+                self.send_json({"success": False, "error": "Не удалось установить аудио- и видеосоединение: " + str(e)}, 500)
             return
 
         try:
