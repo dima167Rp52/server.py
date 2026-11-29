@@ -1070,6 +1070,7 @@ async function makeVoiceConnection(callId){
  });
  const iceConfig=await api('/api/calls/ice');
  voicePc=new RTCPeerConnection({iceServers:iceConfig.iceServers||[{urls:'stun:stun.l.google.com:19302'}]});
+ for(const track of voiceStream.getAudioTracks())voicePc.addTrack(track,voiceStream);
  const videoTransceiver=voicePc.addTransceiver('video',{direction:'sendrecv'});
  voiceVideoSender=videoTransceiver.sender;
  voiceAudio=document.createElement('audio');
@@ -1109,7 +1110,6 @@ async function makeVoiceConnection(callId){
   else if(state==='connecting'){ $('callStatus').textContent='Подключаем звук…'; $('callWindowStatus').textContent='Подключаем звук…'; }
   else if(state==='failed'){ $('callStatus').textContent='Не удалось подключить аудио'; $('callWindowStatus').textContent='Не удалось подключить аудио'; }
  };
- for(const track of voiceStream.getAudioTracks())voicePc.addTrack(track,voiceStream);
  const offer=await voicePc.createOffer();
  await voicePc.setLocalDescription(offer);
  await waitIceComplete(voicePc);
