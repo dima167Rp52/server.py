@@ -275,7 +275,10 @@ input:focus,textarea:focus{border-color:#35a873}
 .call-incoming-actions .call-action{width:64px;height:64px}
 .call-panel{position:relative;width:100%;height:100%;min-height:100%;max-width:none;z-index:1}
 .call-video-remote{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#050607;display:none}
-.call-video-local{position:absolute;right:18px;bottom:110px;width:min(26vw,190px);aspect-ratio:4/3;object-fit:cover;background:#202326;border:2px solid #777;border-radius:14px;z-index:3;display:none}
+.call-video-local-wrap{position:absolute;right:18px;bottom:110px;width:min(26vw,190px);aspect-ratio:4/3;background:#202326;border:2px solid #777;border-radius:14px;z-index:3;display:none;overflow:hidden}
+.call-video-local{display:block;width:100%;height:100%;object-fit:cover}
+.call-camera-switch{position:absolute;top:7px;left:7px;width:34px;height:34px;border:0;border-radius:9px;background:#111c;color:#fff;font-size:19px;display:grid;place-items:center;z-index:2;cursor:pointer;backdrop-filter:blur(5px)}
+.call-camera-switch:disabled{opacity:.55;cursor:wait}
 .call-panel.video-active #callAvatar,.call-panel.video-active #callPerson,.call-panel.video-active #callNick{display:none}
 .call-panel.video-active{justify-content:flex-end;padding-bottom:28px}
 .call-panel.video-active .call-caption{position:absolute;top:10px;left:0;right:0;z-index:2}
@@ -284,7 +287,7 @@ input:focus,textarea:focus{border-color:#35a873}
 #cameraCallButton{background:#315c8d}
 #cameraCallButton.camera-on{background:#239b61}
 @media(max-width:700px){
-.call-video-local{right:12px;bottom:115px;width:112px}
+.call-video-local-wrap{right:12px;bottom:115px;width:112px}
 #app{height:100dvh}
 .sidebar{width:100%;border:0}
 .main{display:none}
@@ -427,7 +430,10 @@ input:focus,textarea:focus{border-color:#35a873}
 <div id="callWindow" aria-live="polite">
  <div class="call-panel" id="callPanel">
   <video id="remoteCallVideo" class="call-video-remote" autoplay playsinline></video>
-  <video id="localCallVideo" class="call-video-local" autoplay muted playsinline></video>
+  <div class="call-video-local-wrap" id="localCallVideoWrap">
+   <video id="localCallVideo" class="call-video-local" autoplay muted playsinline></video>
+   <button class="call-camera-switch" id="switchCallCameraButton" onclick="switchCallCamera()" title="Переключить камеру" aria-label="Переключить камеру">🔄</button>
+  </div>
   <div class="call-caption" id="callCaption">DimaNet · Звонок</div>
   <div class="call-avatar" id="callAvatar">?</div>
   <div class="call-person" id="callPerson">Собеседник</div>
@@ -1154,7 +1160,7 @@ async function toggleCallCamera(){
    for(const track of cameraStream.getTracks())track.stop();
    cameraStream=null;
    $('localCallVideo').srcObject=null;
-   $('localCallVideo').style.display='none';
+   $('localCallVideoWrap').style.display='none';
    button.classList.remove('camera-on');
    button.innerHTML='📷<span>Камера</span>';
    button.title='Включить камеру';
@@ -1164,7 +1170,7 @@ async function toggleCallCamera(){
   const track=cameraStream.getVideoTracks()[0];
   await voiceVideoSender.replaceTrack(track);
   $('localCallVideo').srcObject=cameraStream;
-  $('localCallVideo').style.display='block';
+  $('localCallVideoWrap').style.display='block';
   $('localCallVideo').play().catch(()=>{});
   button.classList.add('camera-on');
   button.innerHTML='📹<span>Камера вкл.</span>';
@@ -1172,6 +1178,47 @@ async function toggleCallCamera(){
  }catch(e){
   if(cameraStream){for(const track of cameraStream.getTracks())track.stop();cameraStream=null;}
   alert('Не удалось включить камеру: '+e.message);
+ }
+}
+
+async function switchCallCamera(){
+ if(!cameraStream||!voiceVideoSender)return;
+ const button=$('switchCallCameraButton');
+ button.disabled=true;
+ let nextStream=null;
+ try{
+  const devices=await navigator.mediaDevices.enumerateDevices();
+  const cameras=devices.filter(device=>device.kind==='videoinput');
+  if(cameras.length<2){
+   alert('В системе обнаружена только одна камера.');
+   return;
+  }
+  const currentTrack=cameraStream.getVideoTracks()[0];
+  const currentId=currentTrack.getSettings().deviceId;
+  const currentIndex=cameras.findIndex(device=>device.deviceId===currentId);
+  const nextCamera=cameras[(currentIndex+1+cameras.length)%cameras.length];
+  nextStream=await navigator.mediaDevices.getUserMedia({
+   video:{
+    deviceId:{exact:nextCamera.deviceId},
+    width:{ideal:1280},
+    height:{ideal:720},
+    frameRate:{ideal:24,max:30}
+   },
+   audio:false
+  });
+  const nextTrack=nextStream.getVideoTracks()[0];
+  await voiceVideoSender.replaceTrack(nextTrack);
+  const oldStream=cameraStream;
+  cameraStream=nextStream;
+  nextStream=null;
+  $('localCallVideo').srcObject=cameraStream;
+  $('localCallVideo').play().catch(()=>{});
+  for(const track of oldStream.getTracks())track.stop();
+ }catch(e){
+  alert('Не удалось переключить камеру: '+e.message);
+ }finally{
+  if(nextStream)for(const track of nextStream.getTracks())track.stop();
+  button.disabled=false;
  }
 }
 
@@ -1261,7 +1308,7 @@ async function cleanupVoice(notifyServer){
  if(cameraStream){for(const track of cameraStream.getTracks())track.stop();cameraStream=null;}
  voiceVideoSender=null;
  $('localCallVideo').srcObject=null;
- $('localCallVideo').style.display='none';
+ $('localCallVideoWrap').style.display='none';
  $('remoteCallVideo').srcObject=null;
  $('remoteCallVideo').style.display='none';
  $('callPanel').classList.remove('video-active');
