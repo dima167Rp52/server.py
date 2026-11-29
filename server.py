@@ -1045,6 +1045,7 @@ let voiceStream=null;
 let voiceAudio=null;
 let voiceVideoSender=null;
 let cameraStream=null;
+let remoteVideoFrameWatchdog=null;
 let voiceRole=null;
 let voicePollBusy=false;
 
@@ -1097,6 +1098,10 @@ async function makeVoiceConnection(callId){
    $('callPanel').classList.remove('video-active');
    remote.play().catch(()=>{});
    const showFallback=()=>{
+    if(remoteVideoFrameWatchdog!==null){
+     clearTimeout(remoteVideoFrameWatchdog);
+     remoteVideoFrameWatchdog=null;
+    }
     remote.style.display='none';
     $('callPanel').classList.remove('video-active');
    };
@@ -1104,10 +1109,28 @@ async function makeVoiceConnection(callId){
     remote.style.display='block';
     $('callPanel').classList.add('video-active');
    };
+   const armRemoteVideoWatchdog=()=>{
+    if(remoteVideoFrameWatchdog!==null)clearTimeout(remoteVideoFrameWatchdog);
+    remoteVideoFrameWatchdog=setTimeout(showFallback,1800);
+   };
    e.track.onmute=showFallback;
    e.track.onunmute=showVideo;
    e.track.onended=showFallback;
-   if(e.track.readyState==='live'&&!e.track.muted)showVideo();
+   if(typeof remote.requestVideoFrameCallback==='function'){
+    const onRemoteFrame=()=>{
+     if(e.track.readyState==='ended')return;
+     showVideo();
+     armRemoteVideoWatchdog();
+     remote.requestVideoFrameCallback(onRemoteFrame);
+    };
+    remote.requestVideoFrameCallback(onRemoteFrame);
+   }else{
+    remote.addEventListener('timeupdate',()=>{
+     showVideo();
+     armRemoteVideoWatchdog();
+    });
+   }
+   if(e.track.readyState==='live'&&!e.track.muted)armRemoteVideoWatchdog();
   }
  };
  voicePc.onconnectionstatechange=()=>{
@@ -1307,6 +1330,7 @@ async function cleanupVoice(notifyServer){
  if(voiceAudio){voiceAudio.srcObject=null;voiceAudio.remove();voiceAudio=null;}
  if(cameraStream){for(const track of cameraStream.getTracks())track.stop();cameraStream=null;}
  voiceVideoSender=null;
+ if(remoteVideoFrameWatchdog!==null){clearTimeout(remoteVideoFrameWatchdog);remoteVideoFrameWatchdog=null;}
  $('localCallVideo').srcObject=null;
  $('localCallVideoWrap').style.display='none';
  $('remoteCallVideo').srcObject=null;
