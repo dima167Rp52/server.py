@@ -1046,6 +1046,7 @@ let voiceAudio=null;
 let voiceVideoSender=null;
 let cameraStream=null;
 let remoteVideoFrameWatchdog=null;
+let remoteCameraEnabled=false;
 let voiceRole=null;
 let voicePollBusy=false;
 
@@ -1098,20 +1099,13 @@ async function makeVoiceConnection(callId){
    $('callPanel').classList.remove('video-active');
    remote.play().catch(()=>{});
    const showFallback=()=>{
-    if(remoteVideoFrameWatchdog!==null){
-     clearTimeout(remoteVideoFrameWatchdog);
-     remoteVideoFrameWatchdog=null;
-    }
     remote.style.display='none';
     $('callPanel').classList.remove('video-active');
    };
    const showVideo=()=>{
+    if(!remoteCameraEnabled)return;
     remote.style.display='block';
     $('callPanel').classList.add('video-active');
-   };
-   const armRemoteVideoWatchdog=()=>{
-    if(remoteVideoFrameWatchdog!==null)clearTimeout(remoteVideoFrameWatchdog);
-    remoteVideoFrameWatchdog=setTimeout(showFallback,1800);
    };
    e.track.onmute=showFallback;
    e.track.onunmute=showVideo;
@@ -1119,18 +1113,15 @@ async function makeVoiceConnection(callId){
    if(typeof remote.requestVideoFrameCallback==='function'){
     const onRemoteFrame=()=>{
      if(e.track.readyState==='ended')return;
-     showVideo();
-     armRemoteVideoWatchdog();
+     if(remoteCameraEnabled)showVideo();
      remote.requestVideoFrameCallback(onRemoteFrame);
     };
     remote.requestVideoFrameCallback(onRemoteFrame);
    }else{
     remote.addEventListener('timeupdate',()=>{
-     showVideo();
-     armRemoteVideoWatchdog();
+     if(remoteCameraEnabled)showVideo();
     });
    }
-   if(e.track.readyState==='live'&&!e.track.muted)armRemoteVideoWatchdog();
   }
  };
  voicePc.onconnectionstatechange=()=>{
@@ -1174,12 +1165,25 @@ function hideCallWindow(){
  $('activeCallActions').classList.remove('hidden');
 }
 
+function setRemoteCameraState(enabled){
+ remoteCameraEnabled=!!enabled;
+ const remote=$('remoteCallVideo');
+ if(!remoteCameraEnabled){
+  remote.style.display='none';
+  $('callPanel').classList.remove('video-active');
+ }else if(remote.readyState>=2){
+  remote.style.display='block';
+  $('callPanel').classList.add('video-active');
+ }
+}
+
 async function toggleCallCamera(){
  if(!voicePc||!voiceVideoSender){alert('Сначала подключитесь к звонку.');return;}
  const button=$('cameraCallButton');
  try{
   if(cameraStream){
    await voiceVideoSender.replaceTrack(null);
+   await voicePost('/api/calls/camera-state',{call_id:voiceCallId,enabled:false});
    for(const track of cameraStream.getTracks())track.stop();
    cameraStream=null;
    $('localCallVideo').srcObject=null;
@@ -1192,6 +1196,7 @@ async function toggleCallCamera(){
   cameraStream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:24,max:30}},audio:false});
   const track=cameraStream.getVideoTracks()[0];
   await voiceVideoSender.replaceTrack(track);
+  await voicePost('/api/calls/camera-state',{call_id:voiceCallId,enabled:true});
   $('localCallVideo').srcObject=cameraStream;
   $('localCallVideoWrap').style.display='block';
   $('localCallVideo').play().catch(()=>{});
@@ -1325,6 +1330,7 @@ async function cleanupVoice(notifyServer){
  const id=voiceCallId;
  voiceCallId=null;
  voiceRole=null;
+ remoteCameraEnabled=false;
  if(voicePc){try{voicePc.close();}catch(e){} voicePc=null;}
  if(voiceStream){for(const track of voiceStream.getTracks())track.stop();voiceStream=null;}
  if(voiceAudio){voiceAudio.srcObject=null;voiceAudio.remove();voiceAudio=null;}
@@ -1367,6 +1373,7 @@ async function pollVoiceCalls(){
    }
   }else{
    const state=await api('/api/calls/state?call_id='+encodeURIComponent(voiceCallId));
+   if(typeof state.remote_camera_on==='boolean')setRemoteCameraState(state.remote_camera_on);
    if(state.status==='ended'||state.status==='declined'||state.status==='missed'){
     $('callWindowStatus').textContent=state.status==='declined'?'Собеседник отклонил звонок.':'Звонок завершён.';
     await cleanupVoice(false);
@@ -2200,7 +2207,15 @@ class Handler(BaseHTTPRequestHandler):
                 with call_lock:
                     call["status"] = "missed"
                 run_rtc(_close_voice_call(call_id), timeout=15)
-            self.send_json({"success": True, "status": call["status"]})
+            other_id = call["receiver"] if user["id"] == call["caller"] else call["caller"]
+            with call_lock:
+                remote_camera_on = bool(call.get("camera_on", {}).get(other_id, False))
+                call_status = call["status"]
+            self.send_json({
+                "success": True,
+                "status": call_status,
+                "remote_camera_on": remote_camera_on
+            })
             return
 
         if path == "/api/me":
@@ -2391,7 +2406,8 @@ class Handler(BaseHTTPRequestHandler):
                         "created": time.time(),
                         "pcs": {},
                         "tracks": {},
-                        "senders": {}
+                        "senders": {},
+                        "camera_on": {user["id"]: False, peer_id: False}
                     }
                 self.send_json({"success": True, "call_id": call_id})
             except (ValueError, TypeError) as e:
@@ -2421,6 +2437,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"success": False, "error": str(e)}, 400)
             except Exception as e:
                 self.send_json({"success": False, "error": "Ошибка завершения звонка: " + str(e)}, 500)
+            return
+
+        if path == "/api/calls/camera-state":
+            try:
+                data = self.read_json()
+                call_id = str(data.get("call_id", ""))
+                enabled = data.get("enabled")
+                if not isinstance(enabled, bool):
+                    raise ValueError("Некорректное состояние камеры.")
+                call = _get_voice_call(call_id)
+                if not _is_call_member(call, user["id"]):
+                    raise ValueError("Звонок не найден.")
+                if call["status"] not in ("accepted", "connecting", "active"):
+                    raise ValueError("Звонок ещё не подключён.")
+                with call_lock:
+                    call.setdefault("camera_on", {})[user["id"]] = enabled
+                self.send_json({"success": True, "enabled": enabled})
+            except (ValueError, TypeError) as e:
+                self.send_json({"success": False, "error": str(e)}, 400)
             return
 
         if path == "/api/calls/offer":
