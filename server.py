@@ -1087,8 +1087,8 @@ async function makeVoiceConnection(callId){
   if(e.track.kind==='video'){
    const remote=$('remoteCallVideo');
    remote.srcObject=e.streams[0]||new MediaStream([e.track]);
-   remote.style.display='block';
-   $('callPanel').classList.add('video-active');
+   remote.style.display='none';
+   $('callPanel').classList.remove('video-active');
    remote.play().catch(()=>{});
    const showFallback=()=>{
     remote.style.display='none';
@@ -1101,6 +1101,7 @@ async function makeVoiceConnection(callId){
    e.track.onmute=showFallback;
    e.track.onunmute=showVideo;
    e.track.onended=showFallback;
+   if(e.track.readyState==='live'&&!e.track.muted)showVideo();
   }
  };
  voicePc.onconnectionstatechange=()=>{
